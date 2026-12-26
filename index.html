@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <title>Skyrift</title>
+  <style>
+    :html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #02050d; }
+    body { font-family: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif; touch-action: none; }
+    canvas { display: block; width: 100%; height: 100%; }
+    #hud { position: fixed; inset: 0 0 auto 0; height: 94px; display: flex; align-items: flex-start; justify-content: space-between; padding: max(18px, env(safe-area-inset-top)) 26px 0; box-sizing: border-box; pointer-events: none; }
+    .brand { color: #dffbff; font-weight: 900; letter-spacing: 7px; font-size: 13px; text-shadow: 0 0 18px #57cfff; }
+    .stats { display: flex; gap: 28px; color: #b9d8e3; text-align: right; }
+    .stat small { display: block; font-size: 9px; letter-spacing: 2.5px; opacity: .65; margin-bottom: 3px; }
+    .stat strong { font-size: 18px; color: white; font-variant-numeric: tabular-nums; }
+    #center { position: fixed; inset: 0; display: grid; place-items: center; pointer-events: none; }
+    .panel { width: min(520px, calc(100vw - 44px)); text-align: center; color: white; transform: translateY(-8px); }
+    .eyebrow { color: #77dcff; font-size: 11px; letter-spacing: 5px; font-weight: 800; margin-bottom: 14px; }
+    h1 { margin: 0; font-size: clamp(50px, 9vw, 92px); line-height: .82; letter-spacing: -5px; font-style: italic; text-transform: uppercase; text-shadow: 0 0 32px rgba(78,206,255,.35); }
+    .subtitle { margin: 24px auto 28px; max-width: 390px; color: #9db3be; line-height: 1.55; font-size: 13px; }
+    button { pointer-events: auto; border: 1px solid rgba(129,219,255,.55); color: #dcf8ff; background: rgba(10,45,67,.78); height: 52px; min-width: 180px; padding: 0 28px; font-weight: 900; letter-spacing: 3px; font-size: 11px; cursor: pointer; box-shadow: 0 0 28px rgba(51,181,236,.16), inset 0 0 22px rgba(90,210,255,.06); clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px); }
+    button:active { transform: scale(.97); background: rgba(31,101,132,.9); }
+    .hidden { display: none !important; }
+    #result h1 { font-size: clamp(44px, 8vw, 76px); }
+    #touchHint { position: fixed; bottom: max(18px, env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); color: rgba(185,222,233,.55); font-size: 9px; letter-spacing: 2px; pointer-events: none; }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div class="brand">SKYRIFT // 01</div>
+    <div class="stats">
+      <div class="stat"><small>DISTANCE</small><strong id="distance">0000 m</strong></div>
+      <div class="stat"><small>SPEED</small><strong id="speed">320</strong></div>
+    </div>
+  </div>
+  <div id="center">
+    <div class="panel" id="start">
+      <div class="eyebrow">RIFT SECTOR 7</div>
+      <h1>SKYRIFT</h1>
+      <div class="subtitle">Thread the fractured tunnel. Strike no walls. Survive the approaching storm.</div>
+      <button id="play">INITIATE FLIGHT</button>
+    </div>
+    <div class="panel hidden" id="result">
+      <div class="eyebrow">SIGNAL LOST</div>
+      <h1>CRASHED</h1>
+      <div class="subtitle">Flight distance <b id="finalDistance">0 m</b></div>
+      <button id="again">RETRY FLIGHT</button>
+    </div>
+  </div>
+  <div id="touchHint">A / D  OR  ← / →  TO STEER</div>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const startEl = document.getElementById('start');
+    const resultEl = document.getElementById('result');
+    const distanceEl = document.getElementById('distance');
+    const speedEl = document.getElementById('speed');
+    let W = 0, H = 0, dpr = 1;
+
+    let state = 'menu', last = 0, travel = 0, distance = 0, speed = 320;
+    let player, obstacles, particles, stars, keys;
+
+    function resize() {
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      W = innerWidth; H = innerHeight;
+      canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
+      canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+      ctx.setTransform(dpr,0,0,dpr,0,0);
+      stars = Array.from({length: Math.min(160, Math.floor(W*H/7000))}, () => ({
+        x:Math.random()*W, y:Math.random()*H, z:Math.random(), s:Math.random()*1.3+.2
+      }));
+    }
+
+    function reset() {
+      player = {x:0, y:0, vx:0, vy:0, roll:0};
+      obstacles = []; particles = [];
+      travel = 0; distance = 0; speed = 320;
+      keys = {left:false,right:false,up:false,down:false};
+    }
+
+    function tunnelCenter(z) {
+      const t = travel * .0022;
+      return {
+        x: Math.sin(t + z*.018)*W*.12 + Math.sin(t*.47-z*.009)*W*.055,
+        y: Math.sin(t*.73 + z*.014)*H*.10
+      };
+    }
+
+    function spawnObstacle() {
+      const z = 1;
+      const types = ['wall','gate','ring','mine'];
+      const type = types[Math.floor(Math.random()*types.length)];
+      let gap = {x:(Math.random()*2-1)*W*.28, y:(Math.random()*2-1)*H*.22};
+      if (type === 'wall') {
+        const side = Math.random()<.5?-1:1;
+        obstacles.push({type,z,side,passed:false});
+      } else if (type === 'gate') {
+        obstacles.push({type,z,gap,gapW:Math.min(W,H)*(.18+Math.random()*.05),passed:false});
+      } else if (type === 'ring') {
+        obstacles.push({type,z,gap,gapW:Math.min(W,H)*(.12+Math.random()*.05),passed:false});
+      } else {
+        obstacles.push({type,z,x:(Math.random()*2-1)*.62,y:(Math.random()*2-1)*.55,passed:false});
+      }
+    }
+
+    function project(nx, ny, z) {
+      const depth = Math.max(.015, z);
+      const scale = 1 / depth;
+      const center = tunnelCenter(z*100);
+      return {x:W/2 + center.x + nx*W*.34*scale*.5, y:H/2+center.y + ny*H*.34*scale*.5, s:scale};
+    }
+
+    function update(dt) {
+      if (state !== 'playing') return;
+      const ax = ((keys.right?1:0)-(keys.left?1:0));
+      const ay = ((keys.down?1:0)-(keys.up?1:0));
+      player.vx += ax * 1250 * dt; player.vy += ay * 1250 * dt;
+      player.vx *= Math.pow(.055, dt); player.vy *= Math.pow(.055, dt);
+      player.x += player.vx * dt; player.y += player.vy * dt;
+      player.x = Math.max(-.72,Math.min(.72,player.x));
+      player.y = Math.max(-.58,Math.min(.58,player.y));
+      player.roll += ((ax*.55)-player.roll)*Math.min(1,dt*7);
+
+      travel += speed * dt;
+      distance += speed * dt * .01;
+      speed = Math.min(520, 320 + distance*.45);
+
+      // Tunnel walls fail if the player is outside the opening
+      const center = tunnelCenter(travel*.01);
+      const radiusX = W*.34, radiusY = H*.34;
+      const px = W/2 + center.x + player.x*radiusX;
+      const py = H/2 + center.y + player.y*radiusY;
+      if (px < W*.07 || px > W*.93 || py < H*.09 || py > H*.91) crash();
+
+      for (const o of obstacles) o.z -= dt * speed*.00175;
+      obstacles = obstacles.filter(o => o.z > -.25);
+      if (!obstacles.length || obstacles[obstacles.length-1].z < .72) spawnObstacle();
+
+      for (const o of obstacles) {
+        if (o.z < 1.02 && o.z > .72) {
+          const gate = o.gap || {x:o.x||0,y:o.y||0};
+          if (o.type === 'wall') {
+            const sideX = o.side < 0 ? -0.48 : 0.48;
+            if (player.x > sideX-.10 && player.x < sideX+.10 && player.y > -.62) crash();
+          } else if (o.type === 'gate') {
+            if (Math.abs(player.x*W*.34-gate.x) > o.gapW || Math.abs(player.y*H*.34-gate.y) > o.gapW*.72) crash();
+          } else if (o.type === 'ring') {
+            const dx = player.x*W*.34-gate.x, dy = player.y*H*.34-gate.y;
+            if (Math.sqrt(dx*dx+dy*dy) < o.gapW*.7) crash();
+          } else {
+            const dx = player.x-o.x, dy=player.y-o.y;
+            if (Math.sqrt(dx*dx+dy*dy)<.16) crash();
+          }
+        }
+      }
+
+      for (const p of particles) { p.x += p.vx*dt; p.y += p.vy*dt; p.life -= dt; }
+      particles = particles.filter(p => p.life > 0);
+      distanceEl.textContent = String(Math.floor(distance)).padStart(4,'0')+' m';
+      speedEl.textContent = Math.floor(speed);
+    }
+
+    function drawTunnel() {
+      const bg = ctx.createRadialGradient(W*.5,H*.48,20,W*.5,H*.5,Math.max(W,H)*.72);
+      bg.addColorStop(0,'#071a29'); bg.addColorStop(.55,'#06101a'); bg.addColorStop(1,'#02040a');
+      ctx.fillStyle=bg; ctx.fillRect(0,0,W,H);
+
+      for (const s of stars) {
+        s.y += speed*0.00008*s.s;
+        if(s.y>H) s.y=0;
+        ctx.globalAlpha=.15+s.z*.45;
+        ctx.fillStyle='#9fe4ff'; ctx.fillRect(s.x,s.y,s.s,s.s);
+      }
+      ctx.globalAlpha=1;
+
+      ctx.save(); ctx.translate(W/2,H/2);
+      ctx.strokeStyle='rgba(74,168,205,.16)'; ctx.lineWidth=1;
+      for(let i=0;i<18;i++) {
+        const z0=((i/18 + (travel*.00035)%1)+1)%1;
+        const z1=Math.min(1,z0+.035);
+        const c0=tunnelCenter((1-z0)*100), c1=tunnelCenter((1-z1)*100);
+        const sc0=.18+z0*.95, sc1=.18+(z1)*.95;
+        ctx.beginPath();
+        ctx.ellipse(c0.x,c0.y,W*.34*sc0,H*.34*sc0,0,0,Math.PI*2); ctx.stroke();
+      }
+      ctx.restore();
+
+      ctx.strokeStyle='rgba(74,207,255,.20)'; ctx.lineWidth=1;
+      for(let i=0;i<12;i++) {
+        const ang=i/12*Math.PI*2;
+        ctx.beginPath();
+        for(let j=0;j<=20;j++) {
+          const z=j/20;
+          const nx=Math.cos(ang), ny=Math.sin(ang);
+          const p=project(nx,ny,z);
+          j?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y);
+        }
+        ctx.stroke();
+      }
+    }
+
+    function drawObstacles() {
+      const sorted=[...obstacles].sort((a,b)=>b.z-a.z);
+      for(const o of sorted) {
+        if(o.z<-.2||o.z>1.25) continue;
+        const scale=.18+o.z*.82;
+        const c=tunnelCenter((1-o.z)*100);
+        ctx.save(); ctx.translate(W/2+c.x,H/2+c.y); ctx.scale(scale,scale);
+        ctx.strokeStyle='#ff6a5e'; ctx.fillStyle='rgba(255,74,59,.12)'; ctx.shadowColor='#ff4b3d'; ctx.shadowBlur=18;
+
+        if(o.type==='wall') {
+          const side=o.side;
+          ctx.fillStyle='rgba(255,80,65,.42)'; ctx.strokeStyle='#ff8a73'; ctx.lineWidth=3/scale;
+          ctx.beginPath();
+          if(side<0){ctx.rect(-W*.34,-H*.34,W*.20,H*.68);} else {ctx.rect(W*.14,-H*.34,W*.20,H*.68);} ctx.fill();ctx.stroke();
+        } else if(o.type==='gate') {
+          const x=o.gap.x*scale, y=o.gap.y*scale;
+          ctx.lineWidth=12/scale; ctx.strokeStyle='#ff806d'; ctx.beginPath();
+          ctx.rect(x-o.gapW/scale,y-o.gapW*.72/scale,o.gapW*2/scale,o.gapW*1.44/scale); ctx.stroke();
+        } else if(o.type==='ring') {
+          const x=o.gap.x*scale, y=o.gap.y*scale;
+          ctx.lineWidth=10/scale; ctx.strokeStyle='#62dbff'; ctx.beginPath(); ctx.arc(x,y,o.gapW/scale,0,Math.PI*2); ctx.stroke();
+        } else {
+          const x=o.x*W*.34, y=o.y*H*.34;
+          ctx.fillStyle='#e9aa68'; ctx.strokeStyle='#fff1b8'; ctx.beginPath();
+          for(let i=0;i<12;i++){const a=i/12*Math.PI*2,r=i%2?14/scale:25/scale;const px=x+Math.cos(a)*r,py=y+Math.sin(a)*r;i?ctx.lineTo(px,py):ctx.moveTo(px,py);}ctx.closePath();ctx.fill();ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+
+    function drawPlane() {
+      const center=tunnelCenter(travel*.01);
+      const x=W/2+center.x+player.x*W*.34;
+      const y=H/2+center.y+player.y*H*.34;
+      ctx.save();ctx.translate(x,y);ctx.rotate(player.roll);
+      ctx.shadowColor='#58d8ff';ctx.shadowBlur=22;
+      ctx.fillStyle='#baf0ff';ctx.strokeStyle='#effcff';ctx.lineWidth=1.5;
+      ctx.beginPath();ctx.moveTo(30,0);ctx.lineTo(7,-12);ctx.lineTo(-17,-10);ctx.lineTo(-25,-26);ctx.lineTo(-12,-27);ctx.lineTo(1,-12);ctx.lineTo(-26,0);ctx.lineTo(-26,9);ctx.lineTo(-7,7);ctx.lineTo(-15,24);ctx.lineTo(-1,20);ctx.lineTo(10,8);ctx.closePath();ctx.fill();ctx.stroke();
+      ctx.fillStyle='#1d6a86';ctx.beginPath();ctx.moveTo(8,-3);ctx.lineTo(18,0);ctx.lineTo(8,4);ctx.closePath();ctx.fill();
+      ctx.shadowColor='#69dfff';ctx.fillStyle='#63dfff';ctx.beginPath();ctx.moveTo(-28,-3);ctx.lineTo(-46-Math.random()*10,0);ctx.lineTo(-28,4);ctx.closePath();ctx.fill();
+      ctx.restore();
+
+      ctx.save();ctx.globalAlpha=.12;ctx.fillStyle='#63dfff';ctx.beginPath();ctx.arc(x,y,42,0,Math.PI*2);ctx.fill();ctx.restore();
+    }
+
+    function draw() {
+      drawTunnel(); drawObstacles();
+      if(state==='playing'||state==='crashed') drawPlane();
+      if(state==='crashed') {
+        ctx.fillStyle='rgba(255,100,75,.12)';ctx.fillRect(0,0,W,H);
+        for(const p of particles){ctx.globalAlpha=p.life;ctx.fillStyle=p.c;ctx.beginPath();ctx.arc(p.x,p.y,p.r,0,Math.PI*2);ctx.fill();}ctx.globalAlpha=1;
+      }
+    }
+
+    function crash() {
+      if(state!=='playing') return;
+      state='crashed';
+      const center=tunnelCenter(travel*.01), x=W/2+center.x+player.x*W*.34, y=H/2+center.y+player.y*H*.34;
+      for(let i=0;i<55;i++) particles.push({x,y,vx:(Math.random()*2-1)*180,vy:(Math.random()*2-1)*180,r:Math.random()*4+1,life:Math.random()*1+.45,c:i%3?'#ff8a61':'#fff4cb'});
+      document.getElementById('finalDistance').textContent=Math.floor(distance)+' m';
+      setTimeout(()=>{resultEl.classList.remove('hidden');},420);
+    }
+
+    function loop(now) {
+      const dt=Math.min(.033,(now-last)/1000||0); last=now;
+      update(dt); draw();
+      requestAnimationFrame(loop);
+    }
+
+    function begin() {
+      reset(); state='playing'; startEl.classList.add('hidden'); resultEl.classList.add('hidden');
+    }
+
+    document.getElementById('play').addEventListener('click',begin);
+    document.getElementById('again').addEventListener('click',begin);
+    addEventListener('keydown',e=>{
+      if(['ArrowLeft','a','A'].includes(e.key))keys.left=true;
+      if(['ArrowRight','d','D'].includes(e.key))keys.right=true;
+      if(['ArrowUp','w','W'].includes(e.key))keys.up=true;
+      if(['ArrowDown','s','S'].includes(e.key))keys.down=true;
+      if((e.key==='Enter'||e.key===' ')&&state!== 'playing') begin();
+    });
+    addEventListener('keyup',e=>{
+      if(['ArrowLeft','a','A'].includes(e.key))keys.left=false;
+      if(['ArrowRight','d','D'].includes(e.key))keys.right=false;
+      if(['ArrowUp','w','W'].includes(e.key))keys.up=false;
+      if(['ArrowDown','s','S'].includes(e.key))keys.down=false;
+    });
+
+    canvas.addEventListener('pointerdown',e=>{
+      canvas.setPointerCapture(e.pointerId);
+      moveTouch(e);
+    });
+    canvas.addEventListener('pointermove',e=>{if(e.buttons||e.pointerType==='touch')moveTouch(e);});
+    function moveTouch(e){
+      if(state!=='playing')return;
+      const rect=canvas.getBoundingRect?.()||canvas.getBoundingClientRect();
+      player.x=((e.clientX-rect.left)/rect.width-.5)*1.7;
+      player.y=((e.clientY-rect.top)/rect.height-.5)*1.25;
+    }
+
+    addEventListener('resize',resize); resize(); reset();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
